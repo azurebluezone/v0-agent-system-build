@@ -89,13 +89,13 @@ export async function POST(request: NextRequest) {
     // Log action
     await prisma.auditLog.create({
       data: {
-        userId: auth.userId,
         action: 'PASSWORD_CHANGED',
-        resourceType: 'USER',
+        resource: 'user',
         resourceId: auth.userId,
-        changes: { email: user.email },
+        details: JSON.stringify({ email: user.email }),
         ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
         userAgent: request.headers.get('user-agent') || 'unknown',
+        user: { connect: { id: auth.userId } },
       },
     });
 

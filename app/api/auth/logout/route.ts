@@ -20,13 +20,13 @@ export async function POST(request: NextRequest) {
     // Log logout action
     await prisma.auditLog.create({
       data: {
-        userId: auth.userId,
         action: 'LOGOUT',
-        resourceType: 'SESSION',
+        resource: 'session',
         resourceId: auth.userId,
-        changes: { allDevices: true },
+        details: JSON.stringify({ allDevices: true }),
         ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
         userAgent: request.headers.get('user-agent') || 'unknown',
+        user: { connect: { id: auth.userId } },
       },
     });
 

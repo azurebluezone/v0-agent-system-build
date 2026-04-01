@@ -53,13 +53,13 @@ export async function POST(request: NextRequest) {
       // Log failed attempt
       await prisma.auditLog.create({
         data: {
-          userId: user.id,
           action: 'LOGIN_FAILED',
-          resourceType: 'SESSION',
+          resource: 'session',
           resourceId: user.id,
-          changes: { reason: 'Invalid password' },
+          details: JSON.stringify({ reason: 'Invalid password' }),
           ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
           userAgent: request.headers.get('user-agent') || 'unknown',
+          user: { connect: { id: user.id } },
         },
       });
 
@@ -73,7 +73,11 @@ export async function POST(request: NextRequest) {
     await prisma.session.create({
       data: {
         userId: user.id,
+        agentId: 'default-agent',
+        agentName: 'ZombieCoder Editor Agent',
         token: tokens.refreshToken,
+        status: 'ACTIVE',
+        startTime: new Date(),
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
         ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
         userAgent: request.headers.get('user-agent') || 'unknown',
@@ -89,13 +93,13 @@ export async function POST(request: NextRequest) {
     // Log successful login
     await prisma.auditLog.create({
       data: {
-        userId: user.id,
         action: 'LOGIN_SUCCESS',
-        resourceType: 'SESSION',
+        resource: 'session',
         resourceId: user.id,
-        changes: { email },
+        details: JSON.stringify({ email }),
         ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
         userAgent: request.headers.get('user-agent') || 'unknown',
+        user: { connect: { id: user.id } },
       },
     });
 
@@ -105,8 +109,7 @@ export async function POST(request: NextRequest) {
           user: {
             id: user.id,
             email: user.email,
-            firstName: user.firstName,
-            lastName: user.lastName,
+            name: user.name,
             role: user.role,
           },
           accessToken: tokens.accessToken,

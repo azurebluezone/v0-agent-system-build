@@ -6,6 +6,7 @@ __v0_jsx-dev-runtime.ts
 .v0-trash/
 .vercel/
 next.user-config.*
+.codeium/
 
 # Environment variables
 .env
@@ -27,6 +28,7 @@ prisma/dev.db
 prisma/dev.db-journal
 prisma/*.db
 prisma/*.db-journal
+prisma/prisma/
 
 # IDE
 .vscode/
@@ -47,6 +49,8 @@ yarn-error.log*
 lerna-debug.log*
 pnpm-debug.log*
 .pnpm-debug.log*
+*.log
+server.log
 
 # Build artifacts
 *.tsbuildinfo
@@ -55,3 +59,6 @@ tsconfig.tsbuildinfo
 # Cache
 .cache/
 .eslintcache
+
+# Generated reports
+system-status-report.html
