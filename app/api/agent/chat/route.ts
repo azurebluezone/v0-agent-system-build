@@ -3,6 +3,8 @@ import { getDbClient } from '@/src/lib/db/client';
 import { getProviderManager } from '@/src/lib/agent/provider';
 import { success, error, validationError, parseRequestBody } from '@/src/lib/api/response';
 import { verifyJWT } from '@/src/lib/auth/service';
+import { getToolExecutor } from '@/src/lib/agent/tools';
+import { getGovernanceValidator } from '@/src/lib/agent/governance';
 
 interface ChatRequest {
   sessionId: string;
@@ -96,6 +98,41 @@ export async function POST(request: NextRequest) {
     const providerManager = getProviderManager();
     const aiResponse = await providerManager.sendMessage(messages);
 
+    // Check if response indicates tool use
+    let toolResult = null;
+    const toolPattern = /\[TOOL:\s*(\w+)\s*\((.*?)\)\]/i;
+    const toolMatch = aiResponse.content.match(toolPattern);
+
+    if (toolMatch) {
+      const [, toolName, paramsStr] = toolMatch;
+      
+      // Validate governance
+      const governance = getGovernanceValidator();
+      const approval = await governance.evaluateOperation({
+        operationType: 'tool_execution',
+        riskLevel: 'MEDIUM',
+        affectedResources: [toolName]
+      });
+
+      if (approval.approved) {
+        try {
+          const parameters = JSON.parse(paramsStr);
+          const toolExecutor = getToolExecutor();
+          
+          toolResult = await toolExecutor.executeTool({
+            toolId: toolName,
+            toolName,
+            agentId: session.agentId || 'default',
+            sessionId,
+            userId: payload.userId,
+            parameters
+          });
+        } catch (toolError) {
+          console.error('[v0] Tool execution error:', toolError);
+        }
+      }
+    }
+
     // Store assistant message
     const assistantMessage = await db.message.create({
       data: {
@@ -144,6 +181,12 @@ export async function POST(request: NextRequest) {
             provider: aiResponse.provider,
             model: aiResponse.model,
             executionTime: aiResponse.executionTime,
+            toolUsed: toolMatch ? toolMatch[1] : null,
+            toolResult: toolResult ? {
+              status: toolResult.status,
+              output: toolResult.output,
+              executionTime: toolResult.executionTime
+            } : null
           },
         },
       },
