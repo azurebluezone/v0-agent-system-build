@@ -116,8 +116,7 @@ export class MCPWebSocketServer {
 
       // Get agent for session
       const session = await db.session.findUnique({
-        where: { id: sessionId },
-        include: { agent: true }
+        where: { id: sessionId }
       });
 
       if (!session) {
@@ -140,10 +139,10 @@ export class MCPWebSocketServer {
           sessionId,
           role: 'assistant',
           content: response.message,
-          metadata: {
+          metadata: JSON.stringify({
             confidence: response.confidence,
             toolUsed: response.toolUse
-          }
+          })
         }
       });
 
@@ -183,18 +182,20 @@ export class MCPWebSocketServer {
       const { sessionId, userId, toolName, parameters } = data;
 
       // Validate governance
-      const governance = getGovernanceValidator();
-      const govContext = {
-        operationType: 'tool_execution',
+      const governance = await getGovernanceValidator();
+      const compliance = await governance.validateOperation({
+        userId,
+        agentId: '',
+        sessionId,
+        operationType: 'EXECUTE',
+        targetResource: toolName,
         riskLevel: 'MEDIUM',
-        affectedResources: [toolName]
-      };
-
-      const approval = await governance.evaluateOperation(govContext);
-      if (!approval.approved) {
+        description: `WebSocket tool call: ${toolName}`
+      });
+      if (!compliance.approved) {
         socket.emit('tool-denied', {
           toolName,
-          reason: approval.reason,
+          reason: compliance.policyViolations.join(', ') || 'Governance denied tool execution',
           timestamp: new Date()
         });
         return;
@@ -203,7 +204,7 @@ export class MCPWebSocketServer {
       // Execute tool
       const toolExecutor = getToolExecutor();
       const result = await toolExecutor.executeTool({
-        toolId: toolName,
+        toolId: '',
         toolName,
         agentId: '',
         sessionId,
@@ -221,18 +222,7 @@ export class MCPWebSocketServer {
       });
 
       // Store tool execution
-      const db = getDbClient();
-      await db.toolExecution.create({
-        data: {
-          toolId: toolName,
-          sessionId,
-          userId,
-          status: result.status,
-          output: result.output,
-          executionTime: result.executionTime,
-          metadata: { parameters }
-        }
-      });
+      // ToolExecutor is responsible for persisting ToolExecution rows.
     } catch (error) {
       console.error('[v0] Error executing tool:', error);
       socket.emit('error', {
@@ -252,7 +242,7 @@ export class MCPWebSocketServer {
   private async validateToken(token: string): Promise<boolean> {
     try {
       const { verifyJWT } = await import('../auth/service');
-      const payload = verifyJWT(token);
+      const payload = await verifyJWT(token);
       return !!payload;
     } catch {
       return false;

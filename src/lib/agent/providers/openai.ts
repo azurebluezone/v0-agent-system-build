@@ -119,17 +119,16 @@ export class OpenAIProvider {
       const db = getDbClient();
       await db.auditLog.create({
         data: {
-          userId,
+          user: { connect: { id: userId } },
           action: 'AI_GENERATION',
           resource: 'openai',
-          status: 'SUCCESS',
-          details: {
+          details: JSON.stringify({
             sessionId,
             model: this.model,
             inputLength: input.length,
             outputLength: output.length,
             tokensUsed: tokensUsed || 0,
-          },
+          }),
         },
       });
     } catch (err) {

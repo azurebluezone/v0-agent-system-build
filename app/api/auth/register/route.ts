@@ -69,8 +69,7 @@ export async function POST(request: NextRequest) {
       data: {
         email: email!.toLowerCase(),
         passwordHash,
-        firstName: firstName!.trim(),
-        lastName: lastName!.trim(),
+        name: `${firstName!.trim()} ${lastName!.trim()}`.trim(),
         role: 'CLIENT', // Default role for new users
         isActive: true,
         lastLoginAt: null,
@@ -78,8 +77,7 @@ export async function POST(request: NextRequest) {
       select: {
         id: true,
         email: true,
-        firstName: true,
-        lastName: true,
+        name: true,
         role: true,
         createdAt: true,
       },
@@ -92,8 +90,12 @@ export async function POST(request: NextRequest) {
     await prisma.session.create({
       data: {
         userId: user.id,
+        agentId: 'default-agent',
+        agentName: 'ZombieCoder Editor Agent',
         token: tokens.refreshToken,
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        status: 'ACTIVE',
+        startTime: new Date(),
         ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
         userAgent: request.headers.get('user-agent') || 'unknown',
       },
@@ -102,13 +104,13 @@ export async function POST(request: NextRequest) {
     // Log action
     await prisma.auditLog.create({
       data: {
-        userId: user.id,
         action: 'USER_REGISTERED',
-        resourceType: 'USER',
+        resource: 'user',
         resourceId: user.id,
-        changes: { email, firstName, lastName },
+        details: JSON.stringify({ email, name: user.name }),
         ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
         userAgent: request.headers.get('user-agent') || 'unknown',
+        user: { connect: { id: user.id } },
       },
     });
 

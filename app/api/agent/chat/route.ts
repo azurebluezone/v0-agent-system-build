@@ -3,6 +3,7 @@ import { verifyJWT } from '@/src/lib/auth/service';
 import { success, error, validationError, parseRequestBody } from '@/src/lib/api/response';
 import { getDbClient } from '@/src/lib/db/client';
 import { getAgentExecutor, AgentExecutor } from '@/src/lib/agent/executor';
+import { loadSystemIdentity } from '@/src/lib/config';
 
 interface ChatRequest {
   sessionId: string;
@@ -70,6 +71,23 @@ export async function POST(request: NextRequest) {
     // Get conversation history (last 5 messages for context)
     const history = await executor.getHistory(5);
 
+    // Inject system identity context for consistent persona/identity answers
+    try {
+      const identity = loadSystemIdentity();
+      const sys = identity.system_identity;
+      history.unshift({
+        role: 'system',
+        content:
+          `You are ${sys.name} v${sys.version}. ` +
+          `Tagline: ${sys.tagline_en}. ` +
+          `Mission: ${sys.mission}. ` +
+          `Governance: ${sys.governance.agent_constraint}. ` +
+          `Always be transparent about limitations and follow the ethical constraints.`
+      });
+    } catch {
+      // best-effort
+    }
+
     // Add current message to history
     history.push({ role: 'user', content: message });
 
@@ -86,17 +104,16 @@ export async function POST(request: NextRequest) {
     try {
       await db.auditLog.create({
         data: {
-          userId,
+          user: { connect: { id: userId } },
           action: 'AGENT_CHAT',
           resource: 'session',
-          status: 'SUCCESS',
-          details: {
+          details: JSON.stringify({
             sessionId,
             provider: response.provider,
             messageLength: message.length,
             responseLength: response.content.length,
             executionTime: response.executionTime,
-          },
+          }),
         },
       });
     } catch (logErr) {

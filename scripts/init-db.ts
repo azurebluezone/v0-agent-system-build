@@ -13,14 +13,18 @@
  * 
  * Usage:
  *   npm run init:db
- *   npx ts-node scripts/init-db.ts
+ *   npx tsx scripts/init-db.ts
  */
+
+import dotenv from 'dotenv'
+dotenv.config({ path: '.env.local' })
 
 import { exec } from 'child_process'
 import { promisify } from 'util'
 import path from 'path'
 import fs from 'fs'
 import { PrismaClient } from '@prisma/client'
+import bcrypt from 'bcryptjs'
 
 const execAsync = promisify(exec)
 const prisma = new PrismaClient()
@@ -109,12 +113,15 @@ async function createAdminUser() {
       return
     }
 
-    // In production, use bcrypt to hash password
+    // Hash password with bcrypt
+    const salt = await bcrypt.genSalt(12)
+    const hashedPassword = await bcrypt.hash('admin123', salt)
+
     const adminUser = await prisma.user.create({
       data: {
         name: 'System Administrator',
         email: 'admin@zombiecoder.local',
-        passwordHash: 'admin123', // TODO: Use bcrypt in production
+        passwordHash: hashedPassword,
         role: 'ADMIN',
         isActive: true,
       },

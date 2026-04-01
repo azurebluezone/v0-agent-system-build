@@ -29,15 +29,18 @@ export async function POST(request: NextRequest) {
 
     // Log to audit trail
     const db = getDbClient();
-    await db.auditLog.create({
-      data: {
-        userId,
-        action: 'SESSION_CREATE',
-        resource: 'session',
-        status: 'SUCCESS',
-        details: { sessionId: session.id },
-      },
-    }).catch((err) => console.warn('[v0] Audit log failed:', err));
+    try {
+      await db.auditLog.create({
+        data: {
+          user: { connect: { id: userId } },
+          action: 'SESSION_CREATE',
+          resource: 'session',
+          details: JSON.stringify({ sessionId: session.id }),
+        },
+      });
+    } catch (err) {
+      console.warn('[v0] Audit log failed:', err);
+    }
 
     return success({
       sessionId: session.id,
@@ -143,15 +146,18 @@ export async function DELETE(request: NextRequest) {
     await db.session.delete({ where: { id: sessionId } });
 
     // Log to audit
-    await db.auditLog.create({
-      data: {
-        userId,
-        action: 'SESSION_DELETE',
-        resource: 'session',
-        status: 'SUCCESS',
-        details: { sessionId },
-      },
-    }).catch((err) => console.warn('[v0] Audit log failed:', err));
+    try {
+      await db.auditLog.create({
+        data: {
+          user: { connect: { id: userId } },
+          action: 'SESSION_DELETE',
+          resource: 'session',
+          details: JSON.stringify({ sessionId }),
+        },
+      });
+    } catch (err) {
+      console.warn('[v0] Audit log failed:', err);
+    }
 
     return success({
       message: 'Session deleted successfully',

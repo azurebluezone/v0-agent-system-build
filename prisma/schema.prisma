@@ -11,43 +11,26 @@ datasource db {
 }
 
 // ============================================================================
-// ENUMS - Status and Role Types
+// ENUMS - Removed for SQLite compatibility, using String fields instead
 // ============================================================================
 
-enum Role {
-  ADMIN
-  CLIENT
-}
-
-enum SessionStatus {
-  ACTIVE
-  COMPLETED
-  TERMINATED
-}
-
-enum ToolRiskLevel {
-  LOW
-  MEDIUM
-  HIGH
-}
-
-enum TaskStatus {
-  PENDING
-  IN_PROGRESS
-  COMPLETED
-  FAILED
-}
+// Note: Enum values are now plain strings with default values
+// Role: "ADMIN", "CLIENT"
+// SessionStatus: "ACTIVE", "COMPLETED", "TERMINATED"
+// ToolRiskLevel: "LOW", "MEDIUM", "HIGH"
+// TaskStatus: "PENDING", "IN_PROGRESS", "COMPLETED", "FAILED"
 
 // ============================================================================
 // CORE ENTITIES - Users and Sessions
 // ============================================================================
 
+// SQLite compatible - using String instead of enum
 model User {
   id            String    @id @default(uuid())
   name          String
   email         String    @unique
   passwordHash  String
-  role          Role      @default(CLIENT)
+  role          String    @default("CLIENT")  // ADMIN, CLIENT
   isActive      Boolean   @default(true)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -65,19 +48,25 @@ model User {
 }
 
 model Session {
-  id            String        @id @default(uuid())
+  id            String    @id @default(uuid())
   userId        String
-  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   
   agentId       String
   agentName     String
   
-  startTime     DateTime      @default(now())
-  endTime       DateTime?
-  status        SessionStatus @default(ACTIVE)
+  token         String?   // JWT refresh token
+  expiresAt     DateTime? // Token expiration
   
-  contextJson   String?       @db.Text
-  metadata      String?       @db.Text
+  startTime     DateTime  @default(now())
+  endTime       DateTime?
+  status        String    @default("ACTIVE")  // ACTIVE, COMPLETED, TERMINATED
+  
+  contextJson   String?
+  metadata      String?
+  
+  ipAddress     String?
+  userAgent     String?
 
   // Relations
   messages      Message[]
@@ -96,9 +85,9 @@ model Message {
   session       Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   
   role          String    // "user", "assistant", "system"
-  content       String    @db.Text
+  content       String
   
-  metadata      String?   @db.Text
+  metadata      String?
   createdAt     DateTime  @default(now())
 
   @@index([sessionId])
@@ -115,12 +104,12 @@ model Agent {
   id            String    @id @default(uuid())
   agentId       String    @unique
   name          String
-  description   String?   @db.Text
+  description   String?
   
   enabled       Boolean   @default(true)
   version       String    @default("1.0.0")
   
-  personaJson   String    @db.Text  // Stored JSON for agent persona/behavior
+  personaJson   String    // Stored JSON for agent persona/behavior
   
   modelProvider String    @default("ollama")  // ollama, openai, gemini, etc
   modelName     String    @default("mistral")
@@ -149,7 +138,7 @@ model AgentConfig {
   userId        String
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   
-  configJson    String    @db.Text  // Custom configuration for this agent per user
+  configJson    String    // Custom configuration for this agent per user
   
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -165,10 +154,10 @@ model AgentMemory {
   agent         Agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
   
   type          String    // "vector", "semantic", "conversation", "knowledge"
-  content       String    @db.Text
+  content       String
   
-  embedding     String?   @db.Text  // Vector embedding (JSON array)
-  metadata      String?   @db.Text
+  embedding     String?   // Vector embedding (JSON array)
+  metadata      String?
   
   relevanceScore Float   @default(0)
   
@@ -189,13 +178,13 @@ model Tool {
   id            String    @id @default(uuid())
   toolId        String    @unique
   name          String
-  description   String?   @db.Text
+  description   String?
   
-  riskLevel     ToolRiskLevel @default(LOW)
+  riskLevel     String    @default("LOW")  // LOW, MEDIUM, HIGH
   requiresConfirmation Boolean @default(false)
   
   enabled       Boolean   @default(true)
-  schema        String    @db.Text  // JSON schema for tool parameters
+  schema        String    // JSON schema for tool parameters
   
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -233,7 +222,7 @@ model ToolPermission {
   toolId        String
   tool          Tool      @relation(fields: [toolId], references: [id], onDelete: Cascade)
   
-  role          Role
+  role          String    // ADMIN, CLIENT
   allowed       Boolean   @default(true)
   
   rateLimit     Int?      // requests per minute
@@ -251,11 +240,11 @@ model ToolExecution {
   tool          Tool      @relation(fields: [toolId], references: [id], onDelete: Cascade)
   
   userId        String?
-  input         String    @db.Text  // JSON input parameters
-  output        String?   @db.Text  // JSON output result
+  input         String    // JSON input parameters
+  output        String?   // JSON output result
   
   status        String    @default("pending")  // pending, success, error
-  errorMessage  String?   @db.Text
+  errorMessage  String?
   
   riskScore     Int       @default(0)
   ethicsPassed  Boolean   @default(true)
@@ -276,9 +265,9 @@ model ToolExecution {
 model GovernancePolicy {
   id            String    @id @default(uuid())
   name          String    @unique
-  description   String?   @db.Text
+  description   String?
   
-  ruleJson      String    @db.Text  // JSON rules for validation
+  ruleJson      String    // JSON rules for validation
   enabled       Boolean   @default(true)
   
   createdAt     DateTime  @default(now())
@@ -300,7 +289,7 @@ model AuditLog {
   riskScore     Int       @default(0)
   ethicsPassed  Boolean   @default(true)
   
-  details       String?   @db.Text
+  details       String?
   ipAddress     String?
   userAgent     String?
   
@@ -323,9 +312,9 @@ model Task {
   session       Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   
   title         String
-  description   String?   @db.Text
+  description   String?
   
-  status        TaskStatus @default(PENDING)
+  status        String    @default("PENDING")  // PENDING, IN_PROGRESS, COMPLETED, FAILED
   priority      Int       @default(0)  // 0=low, 1=medium, 2=high
   
   createdAt     DateTime  @default(now())
@@ -344,8 +333,8 @@ model Project {
   slug          String    @unique
   directoryPath String    @unique
   
-  description   String?   @db.Text
-  techStack     String?   @db.Text  // JSON array of technologies
+  description   String?
+  techStack     String?   // JSON array of technologies
   
   status        String    @default("active")
   
@@ -366,7 +355,7 @@ model Documentation {
   project       Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
   
   filePath      String
-  content       String?   @db.Text
+  content       String?
   
   syncStatus    String    @default("pending")  // pending, synced, failed
   lastSyncedAt  DateTime?
@@ -386,10 +375,10 @@ model Documentation {
 model SystemConfig {
   id            String    @id @default(uuid())
   key           String    @unique
-  value         String    @db.Text
+  value         String
   
   encrypted     Boolean   @default(false)
-  description   String?   @db.Text
+  description   String?
   
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -401,7 +390,7 @@ model SystemConfig {
 model SystemHealth {
   id            String    @id @default(uuid())
   
-  serviceStatus String    @db.Text  // JSON with service statuses
+  serviceStatus String    // JSON with service statuses
   databaseSize  BigInt    @default(0)
   memoryUsage   BigInt    @default(0)
   

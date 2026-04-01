@@ -1,13 +1,15 @@
 import { getDbClient } from '../db/client';
 import { getOllamaProvider } from './providers/ollama';
 import { getOpenAIProvider } from './providers/openai';
+import { getGeminiProvider } from './providers/gemini';
 import type { OllamaMessage } from './providers/ollama';
 
 /**
  * Agent Executor - Orchestrates AI provider fallback chain
  * Primary: Ollama (local, free)
  * Fallback 1: OpenAI (cloud, paid)
- * Fallback 2: Manual (user provides input)
+ * Fallback 2: Gemini (cloud, free tier)
+ * Fallback 3: Manual (user provides input)
  */
 export class AgentExecutor {
   private sessionId: string;
@@ -24,7 +26,7 @@ export class AgentExecutor {
    */
   async execute(messages: OllamaMessage[]): Promise<{
     content: string;
-    provider: 'ollama' | 'openai' | 'manual';
+    provider: 'ollama' | 'openai' | 'gemini' | 'manual';
     executionTime: number;
   }> {
     const startTime = Date.now();
@@ -76,10 +78,33 @@ export class AgentExecutor {
       console.warn('[v0] OpenAI failed:', err);
     }
 
+    // Try Gemini (cloud, free tier fallback)
+    try {
+      console.log('[v0] Trying Gemini provider...');
+      const gemini = getGeminiProvider();
+
+      if (gemini.isConfigured() && (await gemini.isAvailable())) {
+        const content = await gemini.sendMessage(messages);
+        const executionTime = Date.now() - startTime;
+
+        await gemini.logUsage(
+          this.sessionId,
+          this.userId,
+          JSON.stringify(messages),
+          content
+        );
+
+        console.log('[v0] Gemini success, time:', executionTime, 'ms');
+        return { content, provider: 'gemini' as const, executionTime };
+      }
+    } catch (err) {
+      console.warn('[v0] Gemini failed:', err);
+    }
+
     // Fallback: Return manual instruction
     const content =
       'I could not connect to any AI provider. Please ensure Ollama is running at http://localhost:11434, ' +
-      'or configure OPENAI_API_KEY environment variable for cloud fallback.';
+      'or configure OPENAI_API_KEY or GEMINI_API_KEY environment variable for cloud fallback.';
 
     return {
       content,
@@ -104,7 +129,7 @@ export class AgentExecutor {
           sessionId: this.sessionId,
           role,
           content,
-          metadata: metadata || {},
+          metadata: metadata ? JSON.stringify(metadata) : null,
         },
       });
     } catch (err) {
@@ -149,6 +174,9 @@ export class AgentExecutor {
         data: {
           userId,
           agentId: agentId || 'default-agent',
+          agentName: 'Default Agent',
+          startTime: new Date(),
+          status: 'ACTIVE',
         },
       });
 
@@ -156,7 +184,7 @@ export class AgentExecutor {
         id: session.id,
         userId: session.userId,
         agentId: session.agentId || 'default-agent',
-        createdAt: session.createdAt,
+        createdAt: session.startTime,
       };
     } catch (err) {
       console.error('[v0] Failed to create session:', err);
@@ -183,7 +211,7 @@ export class AgentExecutor {
         id: session.id,
         userId: session.userId,
         agentId: session.agentId || 'default-agent',
-        createdAt: session.createdAt,
+        createdAt: session.startTime,
       };
     } catch (err) {
       console.error('[v0] Failed to get session:', err);

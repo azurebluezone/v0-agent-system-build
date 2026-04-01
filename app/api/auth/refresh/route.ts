@@ -66,13 +66,13 @@ export async function POST(request: NextRequest) {
     // Log token refresh
     await prisma.auditLog.create({
       data: {
-        userId: user.id,
         action: 'TOKEN_REFRESHED',
-        resourceType: 'SESSION',
+        resource: 'session',
         resourceId: session.id,
-        changes: { sessionId: session.id },
+        details: JSON.stringify({ sessionId: session.id }),
         ipAddress: request.headers.get('x-forwarded-for') || 'unknown',
         userAgent: request.headers.get('user-agent') || 'unknown',
+        user: { connect: { id: user.id } },
       },
     });
 

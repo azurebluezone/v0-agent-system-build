@@ -40,4 +40,11 @@ export async function disconnectDatabase(): Promise<void> {
   await prisma.$disconnect();
 }
 
+/**
+ * Get Prisma client instance
+ */
+export function getDbClient(): PrismaClient {
+  return prisma;
+}
+
 export default prisma;

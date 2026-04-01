@@ -171,3 +171,12 @@ export class AuthenticationService {
 
 // Singleton instance
 export const authService = new AuthenticationService();
+
+/**
+ * Standalone JWT verification helper for direct import
+ * @param token - JWT token to verify
+ * @returns Decoded payload or null
+ */
+export async function verifyJWT(token: string): Promise<{ userId: string; email: string; role: string } | null> {
+  return authService.verifyToken(token);
+}

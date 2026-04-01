@@ -61,7 +61,7 @@ export class GovernanceValidator {
     try {
       const db = getDbClient();
       this.policies = await db.governancePolicy.findMany({
-        where: { isActive: true }
+        where: { enabled: true }
       });
       console.log(`[v0] Governance initialized with ${this.policies.length} policies`);
     } catch (error) {
@@ -127,7 +127,7 @@ export class GovernanceValidator {
     policy: GovernancePolicy,
     context: GovernanceContext
   ): { violated: boolean; warning: boolean; message: string; riskWeight: number } {
-    const rules = JSON.parse(policy.rules || '{}');
+    const rules = JSON.parse(policy.ruleJson || '{}');
 
     // Check restricted operations
     if (rules.restrictedOperations?.includes(context.operationType)) {
@@ -217,7 +217,7 @@ export class GovernanceValidator {
       const db = getDbClient();
       await db.auditLog.create({
         data: {
-          userId: context.userId,
+          user: { connect: { id: context.userId } },
           action: `GOVERNANCE_${decision}`,
           resource: context.targetResource,
           details: JSON.stringify({

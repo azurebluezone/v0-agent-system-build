@@ -8,7 +8,8 @@ export interface OllamaMessage {
 export interface OllamaResponse {
   model: string;
   created_at: string;
-  message: OllamaMessage;
+  message?: OllamaMessage;
+  response?: string;
   done: boolean;
   total_duration: number;
   load_duration: number;
@@ -21,11 +22,12 @@ export interface OllamaResponse {
 export class OllamaProvider {
   private baseUrl: string;
   private model: string;
-  private timeout: number = 30000; // 30s timeout
+  private timeout: number;
 
   constructor() {
     this.baseUrl = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
     this.model = process.env.OLLAMA_MODEL || 'mistral';
+    this.timeout = parseInt(process.env.OLLAMA_TIMEOUT_MS || '120000', 10);
   }
 
   /**
@@ -60,7 +62,15 @@ export class OllamaProvider {
       }
 
       const data = (await response.json()) as OllamaResponse;
-      return data.message.content;
+      if (typeof data.response === 'string') {
+        return data.response;
+      }
+
+      if (data.message?.content) {
+        return data.message.content;
+      }
+
+      return '';
     } catch (err) {
       console.error('[v0] Ollama error:', err);
       throw err;
@@ -114,16 +124,15 @@ export class OllamaProvider {
       const db = getDbClient();
       await db.auditLog.create({
         data: {
-          userId,
+          user: { connect: { id: userId } },
           action: 'AI_GENERATION',
           resource: 'ollama',
-          status: 'SUCCESS',
-          details: {
+          details: JSON.stringify({
             sessionId,
             model: this.model,
             inputLength: input.length,
             outputLength: output.length,
-          },
+          }),
         },
       });
     } catch (err) {

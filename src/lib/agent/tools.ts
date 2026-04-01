@@ -102,17 +102,26 @@ export class ToolExecutor {
    */
   async hasToolPermission(userId: string, toolName: string): Promise<boolean> {
     const db = getDbClient();
+    const user = await db.user.findUnique({
+      where: { id: userId },
+      select: { role: true }
+    });
+    if (!user) return false;
+
+    // Default: admins can execute tools even if ToolPermission rows are not seeded.
+    if (user.role === 'ADMIN') return true;
+
     const permission = await db.toolPermission.findFirst({
       where: {
-        userId,
+        role: user.role,
+        allowed: true,
         tool: {
           name: toolName
-        },
-        isGranted: true
+        }
       }
     });
 
-    return !!permission;
+    return Boolean(permission);
   }
 
   /**
@@ -185,21 +194,57 @@ export class ToolExecutor {
       // Execute tool
       const result = await this.executeToolLogic(request.toolName, request.parameters);
 
-      // Record execution
       const db = getDbClient();
-      await db.toolExecution.create({
+      const toolDefForDb = this.registeredTools.get(request.toolName);
+      if (!toolDefForDb) {
+        return {
+          executionId: `exec_${Date.now()}`,
+          status: 'FAILED',
+          error: `Tool not registered: ${request.toolName}`,
+          executionTime: Date.now() - startTime,
+          timestamp: new Date()
+        };
+      }
+
+      // Ensure the Tool row exists. Use toolId (unique) to avoid duplicate-key failures
+      // when the DB already contains the same toolId with a different name.
+      const tool = await db.tool.upsert({
+        where: { toolId: request.toolName },
+        update: {
+          name: request.toolName,
+          description: toolDefForDb.description,
+          riskLevel: toolDefForDb.riskLevel,
+          requiresConfirmation: toolDefForDb.requiresConfirmation,
+          enabled: true,
+          schema: JSON.stringify({ type: 'object', properties: toolDefForDb.parameters })
+        },
+        create: {
+          toolId: request.toolName,
+          name: request.toolName,
+          description: toolDefForDb.description,
+          riskLevel: toolDefForDb.riskLevel,
+          requiresConfirmation: toolDefForDb.requiresConfirmation,
+          enabled: true,
+          schema: JSON.stringify({ type: 'object', properties: toolDefForDb.parameters })
+        },
+        select: { id: true }
+      });
+
+      const execution = await db.toolExecution.create({
         data: {
-          toolId: request.toolId,
-          sessionId: request.sessionId,
-          status: 'COMPLETED',
+          toolId: tool.id,
+          userId: request.userId,
+          status: 'success',
           input: JSON.stringify(request.parameters),
           output: result,
+          ethicsPassed: true,
+          riskScore: 0,
           executionTime: Date.now() - startTime
         }
       });
 
       return {
-        executionId: `exec_${Date.now()}`,
+        executionId: execution.id,
         status: 'SUCCESS',
         output: result,
         executionTime: Date.now() - startTime,
@@ -207,6 +252,32 @@ export class ToolExecutor {
       };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+
+      try {
+        const db = getDbClient();
+        const tool = await db.tool.findFirst({
+          where: { name: request.toolName },
+          select: { id: true }
+        });
+
+        if (tool) {
+          await db.toolExecution.create({
+            data: {
+              toolId: tool.id,
+              userId: request.userId,
+              status: 'error',
+              input: JSON.stringify(request.parameters),
+              output: null,
+              errorMessage,
+              ethicsPassed: false,
+              riskScore: 0,
+              executionTime: Date.now() - startTime
+            }
+          });
+        }
+      } catch {
+        // best-effort persistence
+      }
 
       return {
         executionId: `exec_${Date.now()}`,
@@ -298,10 +369,16 @@ export class ToolExecutor {
    */
   async getAvailableTools(userId: string): Promise<ToolDefinition[]> {
     const db = getDbClient();
+    const user = await db.user.findUnique({
+      where: { id: userId },
+      select: { role: true }
+    });
+    if (!user) return [];
+
     const permissions = await db.toolPermission.findMany({
       where: {
-        userId,
-        isGranted: true
+        role: user.role,
+        allowed: true
       },
       include: {
         tool: true
@@ -323,8 +400,8 @@ export class ToolExecutor {
     });
 
     const totalExecutions = executions.length;
-    const successfulExecutions = executions.filter(e => e.status === 'COMPLETED').length;
-    const failedExecutions = executions.filter(e => e.status === 'FAILED').length;
+    const successfulExecutions = executions.filter(e => e.status === 'success').length;
+    const failedExecutions = executions.filter(e => e.status === 'error').length;
     const averageExecutionTime =
       executions.length > 0
         ? executions.reduce((sum, e) => sum + (e.executionTime || 0), 0) / executions.length

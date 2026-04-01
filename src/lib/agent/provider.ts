@@ -49,11 +49,9 @@ export abstract class AIProvider {
     const db = getDbClient();
     return db.auditLog.create({
       data: {
-        userId: 'system',
         action: `AI_CALL_${this.name.toUpperCase()}`,
-        resourceType: 'AI_PROVIDER',
+        resource: 'ai_provider',
         resourceId: this.config.model,
-        status: 'SUCCESS',
         details: JSON.stringify({
           provider: this.config.type,
           model: this.config.model,
