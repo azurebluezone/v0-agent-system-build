@@ -1,10 +1,8 @@
 import { NextRequest } from 'next/server';
-import { getDbClient } from '@/src/lib/db/client';
-import { getProviderManager } from '@/src/lib/agent/provider';
-import { success, error, validationError, parseRequestBody } from '@/src/lib/api/response';
 import { verifyJWT } from '@/src/lib/auth/service';
-import { getToolExecutor } from '@/src/lib/agent/tools';
-import { getGovernanceValidator } from '@/src/lib/agent/governance';
+import { success, error, validationError, parseRequestBody } from '@/src/lib/api/response';
+import { getDbClient } from '@/src/lib/db/client';
+import { getAgentExecutor, AgentExecutor } from '@/src/lib/agent/executor';
 
 interface ChatRequest {
   sessionId: string;
@@ -13,12 +11,12 @@ interface ChatRequest {
 
 /**
  * POST /api/agent/chat
- * Send a message to an agent and get a response
- * Real implementation with AI provider integration
+ * Send message to agent and get response
+ * Real implementation with Ollama → OpenAI fallback chain
  */
 export async function POST(request: NextRequest) {
   try {
-    // Verify authentication
+    // Verify JWT authentication
     const authHeader = request.headers.get('authorization');
     if (!authHeader?.startsWith('Bearer ')) {
       return error('Missing or invalid authorization', 401);
@@ -26,204 +24,119 @@ export async function POST(request: NextRequest) {
 
     const token = authHeader.substring(7);
     const payload = await verifyJWT(token);
-    if (!payload || !payload.userId) {
+    if (!payload?.userId) {
       return error('Invalid or expired token', 401);
     }
 
-    // Parse request
+    const userId = payload.userId;
+
+    // Parse request body
     const parseResult = await parseRequestBody<ChatRequest>(request);
     if (!parseResult.success) {
-      return validationError({ message: ['Invalid request'] });
+      return validationError({ message: ['Invalid request format'] });
     }
 
     const { sessionId, message } = parseResult.data || {};
 
-    // Validate input
-    if (!sessionId || !message || message.trim().length === 0) {
+    // Validate inputs
+    if (!sessionId?.trim()) {
       return validationError({
-        sessionId: sessionId ? [] : ['Session ID required'],
-        message: !message || message.trim().length === 0 ? ['Message cannot be empty'] : [],
+        sessionId: ['Session ID is required'],
+      });
+    }
+
+    if (!message?.trim()) {
+      return validationError({
+        message: ['Message cannot be empty'],
       });
     }
 
     const db = getDbClient();
 
-    // Verify session exists and user owns it
-    const session = await db.session.findUnique({
-      where: { id: sessionId },
-      include: {
-        user: true,
-      },
-    });
-
+    // Verify session exists and belongs to user
+    const session = await AgentExecutor.getSession(sessionId);
     if (!session) {
       return error('Session not found', 404);
     }
 
-    if (session.userId !== payload.userId) {
-      return error('Not authorized to access this session', 403);
-    }
-
-    if (session.status !== 'ACTIVE') {
-      return error('Session is not active', 400);
+    if (session.userId !== userId) {
+      return error('Unauthorized: Session does not belong to this user', 403);
     }
 
     // Store user message
-    const userMessage = await db.message.create({
-      data: {
-        sessionId,
-        role: 'user',
-        content: message,
-        metadata: JSON.stringify({
-          userId: payload.userId,
-          timestamp: new Date().toISOString(),
-        }),
-      },
-    });
+    const executor = getAgentExecutor(sessionId, userId);
+    await executor.storeMessage('user', message);
 
-    // Get conversation history (last 10 messages for context)
-    const history = await db.message.findMany({
-      where: { sessionId },
-      orderBy: { createdAt: 'asc' },
-      take: -10, // Last 10
-    });
+    // Get conversation history (last 5 messages for context)
+    const history = await executor.getHistory(5);
 
-    // Build message context
-    const messages = history.map((msg) => ({
-      role: msg.role as 'user' | 'assistant' | 'system',
-      content: msg.content,
-    }));
+    // Add current message to history
+    history.push({ role: 'user', content: message });
 
-    // Get AI response
-    const providerManager = getProviderManager();
-    const aiResponse = await providerManager.sendMessage(messages);
-
-    // Check if response indicates tool use
-    let toolResult = null;
-    const toolPattern = /\[TOOL:\s*(\w+)\s*\((.*?)\)\]/i;
-    const toolMatch = aiResponse.content.match(toolPattern);
-
-    if (toolMatch) {
-      const [, toolName, paramsStr] = toolMatch;
-      
-      // Validate governance
-      const governance = getGovernanceValidator();
-      const approval = await governance.evaluateOperation({
-        operationType: 'tool_execution',
-        riskLevel: 'MEDIUM',
-        affectedResources: [toolName]
-      });
-
-      if (approval.approved) {
-        try {
-          const parameters = JSON.parse(paramsStr);
-          const toolExecutor = getToolExecutor();
-          
-          toolResult = await toolExecutor.executeTool({
-            toolId: toolName,
-            toolName,
-            agentId: session.agentId || 'default',
-            sessionId,
-            userId: payload.userId,
-            parameters
-          });
-        } catch (toolError) {
-          console.error('[v0] Tool execution error:', toolError);
-        }
-      }
-    }
+    // Execute agent with provider fallback
+    const response = await executor.execute(history);
 
     // Store assistant message
-    const assistantMessage = await db.message.create({
-      data: {
-        sessionId,
-        role: 'assistant',
-        content: aiResponse.content,
-        metadata: JSON.stringify({
-          provider: aiResponse.provider,
-          model: aiResponse.model,
-          tokensUsed: aiResponse.tokensUsed,
-          executionTime: aiResponse.executionTime,
-        }),
-      },
+    await executor.storeMessage('assistant', response.content, {
+      provider: response.provider,
+      executionTime: response.executionTime,
     });
 
-    // Log interaction
-    await db.auditLog.create({
-      data: {
-        userId: payload.userId,
-        action: 'AGENT_MESSAGE_SENT',
-        resourceType: 'SESSION',
-        resourceId: sessionId,
-        status: 'SUCCESS',
-        details: JSON.stringify({
-          provider: aiResponse.provider,
-          messageLength: message.length,
-          responseLength: aiResponse.content.length,
-        }),
-      },
-    });
-
-    return success(
-      {
-        userMessage: {
-          id: userMessage.id,
-          role: 'user',
-          content: userMessage.content,
-          timestamp: userMessage.createdAt,
-        },
-        assistantMessage: {
-          id: assistantMessage.id,
-          role: 'assistant',
-          content: assistantMessage.content,
-          timestamp: assistantMessage.createdAt,
-          metadata: {
-            provider: aiResponse.provider,
-            model: aiResponse.model,
-            executionTime: aiResponse.executionTime,
-            toolUsed: toolMatch ? toolMatch[1] : null,
-            toolResult: toolResult ? {
-              status: toolResult.status,
-              output: toolResult.output,
-              executionTime: toolResult.executionTime
-            } : null
-          },
-        },
-      },
-      200
-    );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    console.error('[v0] Chat endpoint error:', message);
-
-    // Log error
+    // Log to audit trail
     try {
-      const db = getDbClient();
       await db.auditLog.create({
         data: {
-          userId: 'system',
-          action: 'AGENT_MESSAGE_FAILED',
-          resourceType: 'SESSION',
-          resourceId: 'unknown',
-          status: 'FAILED',
-          details: JSON.stringify({ error: message }),
+          userId,
+          action: 'AGENT_CHAT',
+          resource: 'session',
+          status: 'SUCCESS',
+          details: {
+            sessionId,
+            provider: response.provider,
+            messageLength: message.length,
+            responseLength: response.content.length,
+            executionTime: response.executionTime,
+          },
         },
       });
-    } catch {
-      // Silent fail on audit log
+    } catch (logErr) {
+      console.warn('[v0] Failed to log chat action:', logErr);
     }
 
-    return error(message, 500);
+    // Return response with metadata
+    return success({
+      sessionId,
+      userMessage: {
+        role: 'user',
+        content: message,
+        timestamp: new Date().toISOString(),
+      },
+      assistantMessage: {
+        role: 'assistant',
+        content: response.content,
+        timestamp: new Date().toISOString(),
+        metadata: {
+          provider: response.provider,
+          executionTime: response.executionTime,
+        },
+      },
+    });
+  } catch (err) {
+    console.error('[v0] Chat endpoint error:', err);
+    return error(
+      err instanceof Error ? err.message : 'Internal server error',
+      500
+    );
   }
 }
 
 /**
- * GET /api/agent/chat
- * Get conversation history for a session
+ * GET /api/agent/chat?sessionId=X
+ * Get session messages
  */
 export async function GET(request: NextRequest) {
   try {
-    // Verify authentication
+    // Verify JWT
     const authHeader = request.headers.get('authorization');
     if (!authHeader?.startsWith('Bearer ')) {
       return error('Missing or invalid authorization', 401);
@@ -231,34 +144,25 @@ export async function GET(request: NextRequest) {
 
     const token = authHeader.substring(7);
     const payload = await verifyJWT(token);
-    if (!payload || !payload.userId) {
+    if (!payload?.userId) {
       return error('Invalid or expired token', 401);
     }
 
-    // Get sessionId from query
-    const { searchParams } = new URL(request.url);
-    const sessionId = searchParams.get('sessionId');
+    const userId = payload.userId;
+    const sessionId = request.nextUrl.searchParams.get('sessionId');
 
     if (!sessionId) {
       return validationError({ sessionId: ['Session ID required'] });
     }
 
+    // Verify session ownership
+    const session = await AgentExecutor.getSession(sessionId);
+    if (!session || session.userId !== userId) {
+      return error('Unauthorized', 403);
+    }
+
+    // Get messages
     const db = getDbClient();
-
-    // Verify session exists and user owns it
-    const session = await db.session.findUnique({
-      where: { id: sessionId },
-    });
-
-    if (!session) {
-      return error('Session not found', 404);
-    }
-
-    if (session.userId !== payload.userId) {
-      return error('Not authorized to access this session', 403);
-    }
-
-    // Get all messages
     const messages = await db.message.findMany({
       where: { sessionId },
       orderBy: { createdAt: 'asc' },
@@ -266,16 +170,16 @@ export async function GET(request: NextRequest) {
 
     return success({
       sessionId,
-      messageCount: messages.length,
-      messages: messages.map((msg) => ({
-        id: msg.id,
-        role: msg.role,
-        content: msg.content,
-        timestamp: msg.createdAt,
+      messages: messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.createdAt.toISOString(),
+        metadata: m.metadata,
       })),
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return error(message, 500);
+    console.error('[v0] Get messages error:', err);
+    return error('Failed to retrieve messages', 500);
   }
 }
